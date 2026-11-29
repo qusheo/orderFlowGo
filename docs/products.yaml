@@ -1,0 +1,279 @@
+openapi: 3.0.3
+info:
+  title: OrderFlow — Product Service
+  version: 1.0.0
+  description: Локальный учебный API, без авторизации
+servers:
+- url: http://localhost:8081
+paths:
+  /api/products:
+    get:
+      summary: Получить каталог
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                type: array
+                items: &id001
+                  $ref: '#/components/schemas/Product'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      summary: Создать товар
+      responses:
+        '201':
+          description: Товар создан
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProduct'
+            example:
+              name: Книга
+              description: Учебное пособие
+              price_cents: 25000
+              quantity: 10
+  /api/products/{id}:
+    get:
+      summary: Получить карточку товара
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Изменить карточку без изменения остатка
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProduct'
+            example:
+              name: Книга
+              description: Новое издание
+              price_cents: 27000
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Архивировать товар
+      responses:
+        '204':
+          description: Товар архивирован
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/products/{id}/stock:
+    patch:
+      summary: Установить доступный остаток
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Stock'
+            example:
+              quantity: 10
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /health:
+    get:
+      summary: Проверить HTTP-сервер
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+components:
+  schemas:
+    Product:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name: &id003
+          type: string
+          maxLength: 200
+        description: &id004
+          type: string
+          maxLength: 2000
+        price_cents: &id005
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 1000000000
+          description: Стоимость одной единицы в копейках
+        quantity: &id006
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        created_at: &id002
+          type: string
+          format: date-time
+        updated_at: *id002
+    CreateProduct:
+      type: object
+      properties:
+        name: *id003
+        description: *id004
+        price_cents: *id005
+        quantity: *id006
+      required:
+      - name
+      - price_cents
+    UpdateProduct:
+      type: object
+      properties:
+        name: *id003
+        description: *id004
+        price_cents: *id005
+      required:
+      - name
+      - price_cents
+    Stock:
+      type: object
+      properties:
+        quantity: *id006
+      required:
+      - quantity
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+      - error

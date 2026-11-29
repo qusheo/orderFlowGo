@@ -1,0 +1,43 @@
+name: OrderFlow CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.6'
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.5
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          make proto
+          go mod tidy
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Business logic coverage (minimum 50%)
+        run: |
+          go test -coverprofile=coverage.out ./internal/domain ./internal/product ./internal/order
+          go tool cover -func=coverage.out
+          go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); if ($3+0 < 50) exit 1}'
+      - name: Whole handwritten project coverage (minimum 50%)
+        run: |
+          go test -coverprofile=coverage-all.out ./cmd/... ./internal/...
+          go tool cover -func=coverage-all.out
+          go tool cover -func=coverage-all.out | awk '/^total:/ {gsub(/%/, "", $3); if ($3+0 < 50) exit 1}'
+      - run: docker compose config --quiet
+      - run: docker compose build product-service order-service
+      - name: Integration smoke test
+        run: |
+          docker compose up -d
+          curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8081/health
+          curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8082/health
+          python3 deploy/smoke.py
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Cleanup containers
+        if: always()
+        run: docker compose down -v

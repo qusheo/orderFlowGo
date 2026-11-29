@@ -1,0 +1,229 @@
+openapi: 3.0.3
+info:
+  title: OrderFlow — Order Service
+  version: 1.0.0
+  description: Локальный учебный API, без авторизации
+servers:
+- url: http://localhost:8082
+paths:
+  /api/orders:
+    get:
+      summary: Получить заказы
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                type: array
+                items: &id001
+                  $ref: '#/components/schemas/Order'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      summary: Создать заказ
+      responses:
+        '202':
+          description: Заказ принят, резервирование выполняется асинхронно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Недостаточно товара или недопустимый статус
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Сервис товаров недоступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrder'
+            example:
+              customer_name: Алексей
+              items:
+              - product_id: 00000000-0000-4000-8000-000000000001
+                quantity: 2
+  /api/orders/{id}:
+    get:
+      summary: Получить заказ и статус
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/orders/{id}/cancel:
+    post:
+      summary: Отменить подтверждённый заказ
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema: *id001
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Объект не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Недостаточно товара или недопустимый статус
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /health:
+    get:
+      summary: Проверить HTTP-сервер
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+components:
+  schemas:
+    Order:
+      type: object
+      properties:
+        id: &id003
+          type: string
+          format: uuid
+        customer_name: &id005
+          type: string
+          maxLength: 200
+        status:
+          type: string
+          enum:
+          - PENDING
+          - CONFIRMED
+          - REJECTED
+          - CANCELLED
+        total_cents:
+          type: integer
+          format: int64
+        reason:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        created_at: &id002
+          type: string
+          format: date-time
+        updated_at: *id002
+    OrderItem:
+      type: object
+      properties:
+        product_id: *id003
+        quantity: &id004
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 1000000000
+          description: Стоимость одной единицы в копейках
+    Item:
+      type: object
+      properties:
+        product_id: *id003
+        quantity: *id004
+      required:
+      - product_id
+      - quantity
+    CreateOrder:
+      type: object
+      properties:
+        customer_name: *id005
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Item'
+      required:
+      - customer_name
+      - items
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+      - error
