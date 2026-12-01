@@ -33,25 +33,54 @@ def wait_for(check, expected):
     raise AssertionError(f"Expected {expected}, got {result}")
 
 
+def create_product(name, price_cents, quantity):
+    product = request("POST", PRODUCTS, {
+        "name": name, "price_cents": price_cents, "quantity": quantity,
+    }, 201)
+    return product["id"]
+
+
+def wait_for_stock(expected):
+    def catalog_stock():
+        return {p["id"]: p["quantity"] for p in request("GET", PRODUCTS) if p["id"] in expected}
+
+    wait_for(catalog_stock, expected)
+    for product_id, quantity in expected.items():
+        url = f"{PRODUCTS}/{product_id}"
+        wait_for(lambda: request("GET", url)["quantity"], quantity)
+
+
 def main():
-    """Создаёт товар и заказ, проверяет резервирование и освобождение остатка"""
-    product = request("POST", PRODUCTS, {"name": "Smoke test book", "price_cents": 25000, "quantity": 10}, 201)
-    product_url = PRODUCTS + "/" + product["id"]
-    assert request("GET", product_url)["quantity"] == 10
-    order = request("POST", ORDERS, {"customer_name": "Smoke test", "items": [{"product_id": product["id"], "quantity": 2}]}, 202)
-    assert order["status"] == "PENDING" and order["total_cents"] == 50000
-    order_url = ORDERS + "/" + order["id"]
+    """Проверяет резерв и отмену предзаказа двух видов выпечки"""
+    croissant = create_product("Круассан", 12000, 10)
+    baguette = create_product("Багет", 9000, 8)
+    initial_stock = {croissant: 10, baguette: 8}
+    wait_for_stock(initial_stock)
+
+    order = request("POST", ORDERS, {
+        "customer_name": "Алексей",
+        "items": [
+            {"product_id": croissant, "quantity": 3},
+            {"product_id": baguette, "quantity": 2},
+        ],
+    }, 202)
+    assert order["status"] == "PENDING" and order["total_cents"] == 54000, order
+    order_url = f"{ORDERS}/{order['id']}"
     wait_for(lambda: request("GET", order_url)["status"], "CONFIRMED")
-    wait_for(lambda: next(p["quantity"] for p in request("GET", PRODUCTS) if p["id"] == product["id"]), 8)
-    wait_for(lambda: request("GET", product_url)["quantity"], 8)
-    request("POST", ORDERS, {"customer_name": "Too many", "items": [{"product_id": product["id"], "quantity": 9}]}, 409)
+    wait_for_stock({croissant: 7, baguette: 6})
+
+    request("POST", ORDERS, {
+        "customer_name": "Ирина", "items": [{"product_id": baguette, "quantity": 7}],
+    }, 409)
     assert request("POST", order_url + "/cancel")["status"] == "CANCELLED"
-    wait_for(lambda: next(p["quantity"] for p in request("GET", PRODUCTS) if p["id"] == product["id"]), 10)
-    wait_for(lambda: request("GET", product_url)["quantity"], 10)
-    request("POST", order_url + "/cancel")
-    assert request("GET", product_url)["quantity"] == 10
-    request("DELETE", product_url, expected=204)
-    request("GET", product_url, expected=404)
+    wait_for_stock(initial_stock)
+    assert request("POST", order_url + "/cancel")["status"] == "CANCELLED"
+    wait_for_stock(initial_stock)
+
+    for product_id in initial_stock:
+        url = f"{PRODUCTS}/{product_id}"
+        request("DELETE", url, expected=204)
+        request("GET", url, expected=404)
     print("Smoke test passed")
 
 

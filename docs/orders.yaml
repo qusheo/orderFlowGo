@@ -66,6 +66,8 @@ paths:
               customer_name: Алексей
               items:
               - product_id: 00000000-0000-4000-8000-000000000001
+                quantity: 3
+              - product_id: 00000000-0000-4000-8000-000000000002
                 quantity: 2
   /api/orders/{id}:
     get:

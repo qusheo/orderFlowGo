@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
-  title: OrderFlow — Product Service
+  title: OrderFlow - Product Service
   version: 1.0.0
-  description: Локальный учебный API, без авторизации
+  description: api для вкуснях
 servers:
 - url: http://localhost:8081
 paths:
@@ -50,11 +50,13 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateProduct'
-            example:
-              name: Книга
-              description: Учебное пособие
-              price_cents: 25000
-              quantity: 10
+            examples:
+              croissant:
+                summary: Круассан
+                value: {name: Круассан, price_cents: 12000, quantity: 10}
+              baguette:
+                summary: Багет
+                value: {name: Багет, price_cents: 9000, quantity: 8}
   /api/products/{id}:
     get:
       summary: Получить карточку товара
@@ -122,9 +124,9 @@ paths:
             schema:
               $ref: '#/components/schemas/UpdateProduct'
             example:
-              name: Книга
-              description: Новое издание
-              price_cents: 27000
+              name: Круассан
+              description: С миндалём
+              price_cents: 14000
       parameters:
       - name: id
         in: path
@@ -239,6 +241,7 @@ components:
           description: Стоимость одной единицы в копейках
         quantity: &id006
           type: integer
+          description: Количество готовых изделий, доступных для предзаказа
           minimum: 0
           maximum: 1000000
         created_at: &id002
