@@ -106,7 +106,7 @@ paths:
   /api/orders/{id}/cancel:
     post:
       summary: Отменить подтверждённый заказ
-      responses:
+      responses: &finishOrderResponses
         '200':
           description: Успешно
           content:
@@ -125,7 +125,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Недостаточно товара или недопустимый статус
+          description: Недопустимый статус заказа
           content:
             application/json:
               schema:
@@ -136,13 +136,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      parameters:
+      parameters: &orderIdParameters
       - name: id
         in: path
         required: true
         schema:
           type: string
           format: uuid
+  /api/orders/{id}/complete:
+    post:
+      summary: Выдать подтверждённый заказ покупателю
+      description: Переводит заказ из CONFIRMED в COMPLETED. Повторная выдача возвращает тот же заказ.
+      parameters: *orderIdParameters
+      responses: *finishOrderResponses
   /health:
     get:
       summary: Проверить HTTP-сервер
@@ -174,6 +180,7 @@ components:
           - CONFIRMED
           - REJECTED
           - CANCELLED
+          - COMPLETED
         total_cents:
           type: integer
           format: int64

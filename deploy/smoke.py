@@ -50,13 +50,7 @@ def wait_for_stock(expected):
         wait_for(lambda: request("GET", url)["quantity"], quantity)
 
 
-def main():
-    """Проверяет резерв и отмену предзаказа двух видов выпечки"""
-    croissant = create_product("Круассан", 12000, 10)
-    baguette = create_product("Багет", 9000, 8)
-    initial_stock = {croissant: 10, baguette: 8}
-    wait_for_stock(initial_stock)
-
+def reserve_order(croissant, baguette):
     order = request("POST", ORDERS, {
         "customer_name": "Алексей",
         "items": [
@@ -68,7 +62,16 @@ def main():
     order_url = f"{ORDERS}/{order['id']}"
     wait_for(lambda: request("GET", order_url)["status"], "CONFIRMED")
     wait_for_stock({croissant: 7, baguette: 6})
+    return order_url
 
+
+def main():
+    croissant = create_product("Круассан", 12000, 10)
+    baguette = create_product("Багет", 9000, 8)
+    initial_stock = {croissant: 10, baguette: 8}
+    wait_for_stock(initial_stock)
+
+    order_url = reserve_order(croissant, baguette)
     request("POST", ORDERS, {
         "customer_name": "Ирина", "items": [{"product_id": baguette, "quantity": 7}],
     }, 409)
@@ -76,6 +79,15 @@ def main():
     wait_for_stock(initial_stock)
     assert request("POST", order_url + "/cancel")["status"] == "CANCELLED"
     wait_for_stock(initial_stock)
+
+    request("POST", order_url + "/complete", expected=409)
+    pickup_url = reserve_order(croissant, baguette)
+    completed = request("POST", pickup_url + "/complete")
+    assert completed["status"] == "COMPLETED", completed
+    assert request("POST", pickup_url + "/complete") == completed
+    request("POST", pickup_url + "/cancel", expected=409)
+    assert request("GET", pickup_url) == completed
+    wait_for_stock({croissant: 7, baguette: 6})
 
     for product_id in initial_stock:
         url = f"{PRODUCTS}/{product_id}"

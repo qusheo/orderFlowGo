@@ -100,6 +100,14 @@ func (r Orders) List(ctx context.Context) ([]domain.Order, error) {
 
 // Cancel меняет статус только подтверждённого заказа и сохраняет событие отмены
 func (r Orders) Cancel(ctx context.Context, id string, e domain.Event) (domain.Order, error) {
+	return r.finishConfirmed(ctx, id, domain.Cancelled, &e)
+}
+
+func (r Orders) Complete(ctx context.Context, id string) (domain.Order, error) {
+	return r.finishConfirmed(ctx, id, domain.Completed, nil)
+}
+
+func (r Orders) finishConfirmed(ctx context.Context, id, status string, event *domain.Event) (domain.Order, error) {
 	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.Order{}, err
@@ -109,16 +117,18 @@ func (r Orders) Cancel(ctx context.Context, id string, e domain.Event) (domain.O
 	if err != nil {
 		return o, err
 	}
-	if o.Status != domain.Confirmed && o.Status != domain.Cancelled {
+	if o.Status != domain.Confirmed && o.Status != status {
 		return o, domain.ErrConflict
 	}
 	if o.Status == domain.Confirmed {
-		o, err = scanOrder(tx.QueryRowContext(ctx, `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1 RETURNING `+orderColumns, id, domain.Cancelled))
+		o, err = scanOrder(tx.QueryRowContext(ctx, `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1 RETURNING `+orderColumns, id, status))
 		if err != nil {
 			return o, err
 		}
-		if err = enqueue(ctx, tx, e); err != nil {
-			return o, err
+		if event != nil {
+			if err = enqueue(ctx, tx, *event); err != nil {
+				return o, err
+			}
 		}
 	}
 	o.Items, err = loadItems(ctx, tx, id)

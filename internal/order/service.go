@@ -12,6 +12,7 @@ type Repository interface {
 	Get(context.Context, string) (domain.Order, error)
 	List(context.Context) ([]domain.Order, error)
 	Cancel(context.Context, string, domain.Event) (domain.Order, error)
+	Complete(context.Context, string) (domain.Order, error)
 	ApplyResult(context.Context, domain.Event) error
 }
 type Products interface {
@@ -84,6 +85,14 @@ func (s *Service) Cancel(ctx context.Context, id string) (domain.Order, error) {
 		return domain.Order{}, domain.ErrInvalid
 	}
 	return s.repo.Cancel(ctx, id, domain.NewEvent(domain.OrderCancelled, id, nil, ""))
+}
+
+// Complete отмечает выдачу заказа покупателю
+func (s *Service) Complete(ctx context.Context, id string) (domain.Order, error) {
+	if !domain.ValidID(id) {
+		return domain.Order{}, domain.ErrInvalid
+	}
+	return s.repo.Complete(ctx, id)
 }
 
 // HandleEvent применяет результат резервирования к ожидающему заказу

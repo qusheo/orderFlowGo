@@ -22,7 +22,7 @@ CREATE INDEX outbox_pending ON outbox(id) WHERE published_at IS NULL;
 \connect orders_db
 CREATE TABLE orders (
  id uuid PRIMARY KEY, customer_name varchar(200) NOT NULL,
- status text NOT NULL CHECK (status IN ('PENDING','CONFIRMED','REJECTED','CANCELLED')),
+ status text NOT NULL CHECK (status IN ('PENDING','CONFIRMED','REJECTED','CANCELLED','COMPLETED')),
  total_cents bigint NOT NULL CHECK (total_cents > 0), reason text NOT NULL DEFAULT '',
  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );

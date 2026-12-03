@@ -144,7 +144,7 @@ func ProductRoutes(s *product.Service) http.Handler {
 	return cors(mux)
 }
 
-// OrderRoutes регистрирует REST-операции создания, чтения и отмены заказов
+// OrderRoutes регистрирует REST-операции с заказами
 func OrderRoutes(s *order.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
@@ -166,6 +166,10 @@ func OrderRoutes(s *order.Service) http.Handler {
 	})
 	mux.HandleFunc("POST /api/orders/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		data, err := s.Cancel(r.Context(), r.PathValue("id"))
+		respond(w, http.StatusOK, data, err)
+	})
+	mux.HandleFunc("POST /api/orders/{id}/complete", func(w http.ResponseWriter, r *http.Request) {
+		data, err := s.Complete(r.Context(), r.PathValue("id"))
 		respond(w, http.StatusOK, data, err)
 	})
 	return cors(mux)

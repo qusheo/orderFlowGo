@@ -29,6 +29,13 @@ func (r *memoryRepo) Cancel(_ context.Context, _ string, e domain.Event) (domain
 	r.e = e
 	return r.o, r.err
 }
+func (r *memoryRepo) Complete(context.Context, string) (domain.Order, error) {
+	if r.o.Status != domain.Confirmed && r.o.Status != domain.Completed {
+		return r.o, domain.ErrConflict
+	}
+	r.o.Status = domain.Completed
+	return r.o, r.err
+}
 func (r *memoryRepo) ApplyResult(_ context.Context, e domain.Event) error {
 	r.e = e
 	if r.o.Status == domain.Pending {

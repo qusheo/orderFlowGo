@@ -210,6 +210,21 @@ func TestOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestCompleteRequiresReservation(t *testing.T) {
+	for _, status := range []string{domain.Pending, domain.Rejected} {
+		t.Run(status, func(t *testing.T) {
+			db, m := mockDB(t)
+			id := domain.NewID()
+			m.ExpectBegin()
+			m.ExpectQuery("SELECT .* FROM orders WHERE id=.* FOR UPDATE").WithArgs(id).WillReturnRows(orderRows(id, status))
+			m.ExpectRollback()
+			if _, err := (Orders{DB: db}).Complete(context.Background(), id); !errors.Is(err, domain.ErrConflict) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestOutbox(t *testing.T) {
 	db, m := mockDB(t)
 	o := Outbox{DB: db}

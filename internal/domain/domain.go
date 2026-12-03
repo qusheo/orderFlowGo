@@ -12,6 +12,7 @@ import (
 const (
 	Pending                  = "PENDING"
 	Confirmed                = "CONFIRMED"
+	Completed                = "COMPLETED"
 	Rejected                 = "REJECTED"
 	Cancelled                = "CANCELLED"
 	Reserved                 = "RESERVED"
