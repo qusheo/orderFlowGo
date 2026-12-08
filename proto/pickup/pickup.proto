@@ -1,0 +1,13 @@
+syntax = "proto3";
+package pickup;
+option go_package = "orderflow/proto/pickup;pickuppb";
+
+service PickupService {
+  rpc CheckSlotAvailability(CheckSlotAvailabilityRequest) returns (CheckSlotAvailabilityResponse);
+  // Атомарно запрещает выдачу и инициирует надёжную отмену через outbox.
+  rpc CancelReservation(CancelReservationRequest) returns (CancelReservationResponse);
+}
+message CheckSlotAvailabilityRequest { string slot_id = 1; }
+message CheckSlotAvailabilityResponse {}
+message CancelReservationRequest { string order_id = 1; }
+message CancelReservationResponse {}

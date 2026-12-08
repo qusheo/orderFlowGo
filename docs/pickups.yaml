@@ -1,0 +1,174 @@
+openapi: 3.0.3
+info:
+  title: OrderFlow — Pickup Service
+  version: 1.0.0
+  description: >-
+    Локальный учебный API без авторизации. Интервалы не пересекаются; время передаётся
+    в RFC3339 с часовым поясом. Один заказ занимает одно место независимо от числа товаров.
+    Выданные заказы продолжают учитываться в вместимости интервала.
+servers:
+  - url: http://localhost:8084
+paths:
+  /api/pickup/slots:
+    get:
+      summary: Получить будущие интервалы со свободными местами
+      responses:
+        '200':
+          description: Доступные интервалы по времени начала
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Slot'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      summary: Создать интервал самовывоза
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSlot'}
+            example:
+              start_at: '2027-01-15T10:00:00+03:00'
+              end_at: '2027-01-15T10:30:00+03:00'
+              capacity: 5
+      responses:
+        '201':
+          description: Интервал создан
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Slot'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '409':
+          description: Интервал пересекается с существующим
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/pickup/slots/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Получить интервал, вместимость, занятые и свободные места
+      responses:
+        '200':
+          description: Интервал, в том числе заполненный или прошедший
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Slot'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/pickup/slots/{id}/capacity:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    patch:
+      summary: Изменить максимальное количество заказов
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capacity]
+              additionalProperties: false
+              properties:
+                capacity: {type: integer, minimum: 1, maximum: 1000000}
+            example: {capacity: 5}
+      responses:
+        '200':
+          description: Вместимость обновлена
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Slot'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Вместимость меньше количества зарезервированных и выданных заказов
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/pickup/orders/{id}/complete:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Зарегистрировать фактическую выдачу заказа
+      description: >-
+        Доступно после получения order.confirmed. Записывает completed_at и событие
+        pickup.completed атомарно; Order Service завершает заказ асинхронно.
+        Повторный запрос возвращает ту же запись, не создавая нового события.
+        Выдача не ограничена границами выбранного интервала.
+      responses:
+        '200':
+          description: Выдача зарегистрирована
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Reservation'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Заказ отменён, отклонён или подтверждение ещё не поступило
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /health:
+    get:
+      summary: Проверить HTTP-сервер
+      responses:
+        '200': {description: Сервер доступен}
+components:
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  schemas:
+    CreateSlot:
+      type: object
+      additionalProperties: false
+      required: [start_at, end_at, capacity]
+      properties:
+        start_at: {type: string, format: date-time, description: Будущее время начала}
+        end_at: {type: string, format: date-time, description: Время окончания позже начала}
+        capacity: {type: integer, minimum: 1, maximum: 1000000}
+    Slot:
+      type: object
+      required: [id, start_at, end_at, capacity, booked, available]
+      properties:
+        id: {type: string, format: uuid}
+        start_at: {type: string, format: date-time}
+        end_at: {type: string, format: date-time}
+        capacity: {type: integer}
+        booked: {type: integer, description: Зарезервированные и уже выданные заказы}
+        available: {type: integer}
+    Reservation:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        order_id: {type: string, format: uuid}
+        slot_id: {type: string, format: uuid}
+        status: {type: string, enum: [RESERVED, RELEASED, REJECTED, COMPLETED]}
+        completed_at: {type: string, format: date-time}
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+  responses:
+    Invalid:
+      description: Некорректный UUID, JSON, время или вместимость
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: Интервал или бронирование не найдены
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InternalError:
+      description: Внутренняя ошибка
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}

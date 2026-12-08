@@ -12,26 +12,33 @@ type Repository interface {
 	Get(context.Context, string) (domain.Order, error)
 	List(context.Context) ([]domain.Order, error)
 	Cancel(context.Context, string, domain.Event) (domain.Order, error)
-	Complete(context.Context, string) (domain.Order, error)
 	ApplyResult(context.Context, domain.Event) error
 }
 type Products interface {
 	CheckAvailability(context.Context, []domain.Item) ([]domain.Product, error)
 }
+type Pickups interface {
+	CheckSlotAvailability(context.Context, string) error
+	CancelReservation(context.Context, string) error
+}
 type Service struct {
 	repo     Repository
 	products Products
+	pickups  Pickups
 }
 
-// New создаёт сервис заказов с репозиторием и клиентом товаров
-func New(repo Repository, products Products) *Service {
-	return &Service{repo: repo, products: products}
+// New создаёт сервис заказов с репозиторием и клиентами продукции и самовывоза.
+func New(repo Repository, products Products, pickups Pickups) *Service {
+	return &Service{repo: repo, products: products, pickups: pickups}
 }
 
 // Create проверяет позиции через gRPC, фиксирует цену и сохраняет заказ вместе с событием
 func (s *Service) Create(ctx context.Context, input domain.CreateOrder) (domain.Order, error) {
 	input.CustomerName = strings.TrimSpace(input.CustomerName)
 	if input.CustomerName == "" || len([]rune(input.CustomerName)) > domain.MaxName {
+		return domain.Order{}, domain.ErrInvalid
+	}
+	if !domain.ValidID(input.PickupSlotID) {
 		return domain.Order{}, domain.ErrInvalid
 	}
 	if err := domain.ValidateItems(input.Items); err != nil {
@@ -45,8 +52,13 @@ func (s *Service) Create(ctx context.Context, input domain.CreateOrder) (domain.
 	if err != nil {
 		return domain.Order{}, err
 	}
-	o := domain.Order{ID: domain.NewID(), CustomerName: input.CustomerName, Status: domain.Pending, TotalCents: total, Items: items}
-	return s.repo.Create(ctx, o, domain.NewEvent(domain.OrderCreated, o.ID, input.Items, ""))
+	if err = s.pickups.CheckSlotAvailability(ctx, input.PickupSlotID); err != nil {
+		return domain.Order{}, err
+	}
+	o := domain.Order{ID: domain.NewID(), CustomerName: input.CustomerName, PickupSlotID: input.PickupSlotID, Status: domain.Pending, TotalCents: total, Items: items}
+	e := domain.NewEvent(domain.OrderCreated, o.ID, input.Items, "")
+	e.PickupSlotID = input.PickupSlotID
+	return s.repo.Create(ctx, o, e)
 }
 
 // calculateItems сопоставляет товары с позициями заказа и вычисляет сумму в копейках
@@ -84,15 +96,23 @@ func (s *Service) Cancel(ctx context.Context, id string) (domain.Order, error) {
 	if !domain.ValidID(id) {
 		return domain.Order{}, domain.ErrInvalid
 	}
-	return s.repo.Cancel(ctx, id, domain.NewEvent(domain.OrderCancelled, id, nil, ""))
-}
-
-// Complete отмечает выдачу заказа покупателю
-func (s *Service) Complete(ctx context.Context, id string) (domain.Order, error) {
-	if !domain.ValidID(id) {
-		return domain.Order{}, domain.ErrInvalid
+	o, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return o, err
 	}
-	return s.repo.Complete(ctx, id)
+	if o.Status == domain.Cancelled {
+		return o, nil
+	}
+	if o.Status != domain.Confirmed {
+		return o, domain.ErrConflict
+	}
+	// Старые заказы без интервала сохраняют прежнюю возможность отмены.
+	if o.PickupSlotID != "" {
+		if err = s.pickups.CancelReservation(ctx, id); err != nil {
+			return o, err
+		}
+	}
+	return s.repo.Cancel(ctx, id, domain.NewEvent(domain.OrderCancelled, id, nil, ""))
 }
 
 // HandleEvent применяет результат резервирования к ожидающему заказу
@@ -101,21 +121,9 @@ func (s *Service) HandleEvent(ctx context.Context, e domain.Event) error {
 		return err
 	}
 	switch e.Type {
-	case domain.ProductReserved, domain.ProductReservationFailed:
+	case domain.ProductReserved, domain.ProductReservationFailed, domain.PickupReserved, domain.PickupReservationFailed, domain.PickupCompleted, domain.PickupCancelled:
 		return s.repo.ApplyResult(ctx, e)
 	default:
 		return domain.ErrInvalid
-	}
-}
-
-// ResultStatus переводит тип события резервирования в статус заказа
-func ResultStatus(kind string) (string, error) {
-	switch kind {
-	case domain.ProductReserved:
-		return domain.Confirmed, nil
-	case domain.ProductReservationFailed:
-		return domain.Rejected, nil
-	default:
-		return "", domain.ErrInvalid
 	}
 }

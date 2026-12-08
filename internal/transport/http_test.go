@@ -54,6 +54,11 @@ func (r orderRepo) Cancel(context.Context, string, domain.Event) (domain.Order, 
 
 type availableProducts struct{ p domain.Product }
 
+type availablePickups struct{}
+
+func (availablePickups) CheckSlotAvailability(context.Context, string) error { return nil }
+func (availablePickups) CancelReservation(context.Context, string) error     { return nil }
+
 func (r availableProducts) CheckAvailability(context.Context, []domain.Item) ([]domain.Product, error) {
 	return []domain.Product{r.p}, nil
 }
@@ -90,12 +95,12 @@ func TestOrderRoutes(t *testing.T) {
 	id := domain.NewID()
 	p := domain.Product{ID: id, Name: "Book", Quantity: 5, PriceCents: 100}
 	o := domain.Order{ID: domain.NewID(), Status: domain.Confirmed}
-	h := OrderRoutes(order.New(orderRepo{o: o}, availableProducts{p: p}))
+	h := OrderRoutes(order.New(orderRepo{o: o}, availableProducts{p: p}, availablePickups{}))
 	base := "/api/orders"
 	path := base + "/" + o.ID
 	request(t, h, "GET", base, "", 200)
 	request(t, h, "GET", path, "", 200)
-	request(t, h, "POST", base, `{"customer_name":"Alice","items":[{"product_id":"`+id+`","quantity":2}]}`, 202)
+	request(t, h, "POST", base, `{"customer_name":"Alice","pickup_slot_id":"`+domain.NewID()+`","items":[{"product_id":"`+id+`","quantity":2}]}`, 202)
 	request(t, h, "POST", base, `bad`, 400)
 	request(t, h, "POST", path+"/cancel", "", 200)
 }

@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"google.golang.org/grpc"
 	"log"
 	"net/http"
 	"time"
@@ -29,5 +30,15 @@ func ShutdownHTTP(server *http.Server) {
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		_ = server.Close()
+	}
+}
+
+func ShutdownGRPC(server *grpc.Server) {
+	done := make(chan struct{})
+	go func() { server.GracefulStop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(config.ShutdownTimeout):
+		server.Stop()
 	}
 }

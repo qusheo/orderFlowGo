@@ -3,6 +3,19 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres-test:
+        image: postgres:16.6-alpine
+        env:
+          POSTGRES_USER: orderflow
+          POSTGRES_PASSWORD: orderflow
+          POSTGRES_DB: postgres
+        ports: ['55439:5432']
+        options: >-
+          --health-cmd "pg_isready -U orderflow -d postgres"
+          --health-interval 3s --health-timeout 5s --health-retries 20
+    env:
+      TEST_POSTGRES_URL: postgres://orderflow:orderflow@localhost:55439/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -19,7 +32,7 @@ jobs:
       - run: go test -race ./...
       - name: Business logic coverage (minimum 50%)
         run: |
-          go test -coverprofile=coverage.out ./internal/domain ./internal/product ./internal/order
+          go test -coverprofile=coverage.out ./internal/domain ./internal/product ./internal/order ./internal/pickup
           go tool cover -func=coverage.out
           go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); if ($3+0 < 50) exit 1}'
       - name: Whole handwritten project coverage (minimum 50%)
@@ -28,12 +41,13 @@ jobs:
           go tool cover -func=coverage-all.out
           go tool cover -func=coverage-all.out | awk '/^total:/ {gsub(/%/, "", $3); if ($3+0 < 50) exit 1}'
       - run: docker compose config --quiet
-      - run: docker compose build product-service order-service
+      - run: docker compose build product-service order-service pickup-service
       - name: Integration smoke test
         run: |
           docker compose up -d
           curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8081/health
           curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8082/health
+          curl --retry 30 --retry-connrefused --retry-delay 2 --fail http://localhost:8084/health
           python3 deploy/smoke.py
       - name: Container logs
         if: failure()

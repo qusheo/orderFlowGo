@@ -34,17 +34,25 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
-	service := order.New(postgres.Orders{DB: db}, transport.NewProductClient(conn))
+	pickupConn, err := grpc.NewClient(config.Env("PICKUP_GRPC_ADDR", "localhost:50052"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer pickupConn.Close()
+	service := order.New(postgres.Orders{DB: db}, transport.NewProductClient(conn), transport.NewPickupClient(pickupConn))
 	addr := config.Env("KAFKA_ADDR", "localhost:9092")
 	writer := broker.NewWriter(addr, domain.OrderTopic)
 	defer writer.Close()
 	reader := broker.NewReader(addr, domain.ProductTopic, "order-service")
 	defer reader.Close()
+	pickupReader := broker.NewReader(addr, domain.PickupTopic, "order-service")
+	defer pickupReader.Close()
 	httpServer := transport.NewHTTPServer(config.Env("HTTP_ADDR", ":8082"), transport.OrderRoutes(service))
 	var workers sync.WaitGroup
-	workers.Add(2)
+	workers.Add(3)
 	go func() { defer workers.Done(); broker.RunPublisher(ctx, postgres.Outbox{DB: db}, writer) }()
 	go func() { defer workers.Done(); broker.RunConsumer(ctx, reader, service.HandleEvent) }()
+	go func() { defer workers.Done(); broker.RunConsumer(ctx, pickupReader, service.HandleEvent) }()
 	go transport.ServeHTTP(httpServer, stop)
 	log.Print("order-service started")
 	<-ctx.Done()

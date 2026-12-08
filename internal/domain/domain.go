@@ -31,11 +31,13 @@ const (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid input")
-	ErrNotFound    = errors.New("not found")
-	ErrConflict    = errors.New("conflict")
-	ErrUnavailable = errors.New("product unavailable")
-	ErrUpstream    = errors.New("product service unavailable")
+	ErrInvalid         = errors.New("invalid input")
+	ErrNotFound        = errors.New("not found")
+	ErrConflict        = errors.New("conflict")
+	ErrUnavailable     = errors.New("product unavailable")
+	ErrUpstream        = errors.New("product service unavailable")
+	ErrSlotUnavailable = errors.New("pickup slot unavailable")
+	ErrPickupUpstream  = errors.New("pickup service unavailable")
 )
 
 type Product struct {
@@ -56,6 +58,7 @@ type OrderItem struct {
 	PriceCents int64 `json:"price_cents"`
 }
 type Order struct {
+	PickupSlotID string      `json:"pickup_slot_id,omitempty"`
 	ID           string      `json:"id"`
 	CustomerName string      `json:"customer_name"`
 	Status       string      `json:"status"`
@@ -66,16 +69,18 @@ type Order struct {
 	UpdatedAt    time.Time   `json:"updated_at"`
 }
 type CreateOrder struct {
+	PickupSlotID string `json:"pickup_slot_id"`
 	CustomerName string `json:"customer_name"`
 	Items        []Item `json:"items"`
 }
 type Event struct {
-	ID        string    `json:"event_id"`
-	Type      string    `json:"event_type"`
-	OrderID   string    `json:"order_id"`
-	Items     []Item    `json:"items,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	PickupSlotID string    `json:"pickup_slot_id,omitempty"`
+	ID           string    `json:"event_id"`
+	Type         string    `json:"event_type"`
+	OrderID      string    `json:"order_id"`
+	Items        []Item    `json:"items,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // NewID создаёт случайный UUID версии 4
@@ -135,7 +140,7 @@ func ValidateEvent(e Event) error {
 	switch e.Type {
 	case OrderCreated:
 		return ValidateItems(e.Items)
-	case OrderCancelled, ProductReserved, ProductReservationFailed:
+	case OrderCancelled, OrderConfirmed, ProductReserved, ProductReservationFailed, PickupReserved, PickupReservationFailed, PickupCompleted, PickupCancelled:
 		return nil
 	default:
 		return ErrInvalid

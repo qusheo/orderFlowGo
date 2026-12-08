@@ -1,220 +1,206 @@
 # OrderFlow
 
-микросервисная система предзаказа готовой выпечки на Go. Покупатель выбирает изделия для самовывоза, а пекарня резервирует их из доступного остатка.
+Микросервисная система предзаказа выпечки на Go: покупатель выбирает продукцию и интервал самовывоза, пекарня резервирует оба ресурса и регистрирует фактическую выдачу.
 
-## 1. Архитектура
+## Архитектура
 
-Два независимо собираемых и запускаемых приложения, один Go-модуль для удобной разработки и общих контрактов. У каждого сервиса собственная база в одном PostgreSQL, прямых запросов к чужой базе нет
+Три независимо запускаемых приложения в одном Go-модуле. У каждого собственная база PostgreSQL; прямых запросов в чужую базу нет.
 
 ```mermaid
 flowchart LR
     UI[Swagger UI] -->|REST 8081| P[Product Service]
     UI -->|REST 8082| O[Order Service]
+    UI -->|REST 8084| S[Pickup Service]
     O -->|gRPC 50051| P
+    O -->|gRPC 50052| S
     P --> PD[(products_db)]
     O --> OD[(orders_db)]
+    S --> SD[(pickup_db)]
     P --> R[(Redis)]
-    O -->|order.events| K[Apache Kafka]
+    O -->|order.events| K[Kafka]
     K -->|order.events| P
+    K -->|order.events| S
     P -->|product.events| K
-    K -->|product.events| O
-    KU[Kafka UI] --> K
+    S -->|pickup.events| K
+    K -->|product.events, pickup.events| O
 ```
 
-- Product Service — каталог, проверка доступности, резервирование и освобождение товаров
-- Order Service — оформление, расчёт стоимости, отмена и изменение статуса заказов
-- PostgreSQL — основное хранилище, SQL через database/sql и драйвер pgx
-- Redis — Cache-Aside для карточек товаров, TTL 5 минут
-- gRPC — синхронная проверка доступности и получение актуальной цены
-- Kafka — асинхронный обмен событиями и eventual consistency
-- REST API — стандартный net/http, без лишних зависимостей Gin и ORM
-- Swagger UI — интерактивная документация OpenAPI 3.0.3
-- Kafka UI — топики, сообщения и группы потребителей
+- Product Service: каталог, цены, проверка и резервирование остатков, возврат продукции при отмене.
+- Order Service: оформление, расчёт стоимости, координация Saga, отмена и статусы заказов.
+- Pickup Service: интервалы, вместимость, бронирования, освобождение мест и фактическая выдача.
+- PostgreSQL: SQL через database/sql и pgx, отдельный transactional outbox в каждой базе.
+- Redis: Cache-Aside карточек товаров с TTL 5 минут; резервирование всегда использует PostgreSQL.
+- Kafka: асинхронный обмен с ручным подтверждением offset и повтором временных ошибок.
+- REST: net/http; Swagger UI читает спецификации из docs. Kafka UI позволяет просматривать сообщения.
 
-## 2. Запуск
+## Запуск
 
-Понадобятся Docker Desktop или Docker Engine с Docker Compose v2 и доступ в интернет для скачивания образов и Go-зависимостей. Для запуска Go и protoc на хосте не нужны
+Нужны Docker Desktop или Docker Engine с Compose v2 и доступ к образам и Go-зависимостям. Go и protoc на хосте для Docker-сборки не нужны.
 
 ```bash
 docker compose up --build -d
 docker compose ps
-docker compose logs -f product-service order-service
+docker compose logs -f product-service order-service pickup-service
 ```
 
-Контейнер kafka-init должен завершиться с кодом 0: это одноразовое создание топиков, а не постоянно работающий сервис. PostgreSQL выполняет deploy/01-init.sql при первом запуске с пустым томом. Данные и журнал Kafka сохраняются в Docker volumes
+`kafka-init` должен завершиться с кодом 0: это одноразовое создание трёх топиков. При пустом PostgreSQL выполняются `deploy/01-init.sql` и `deploy/03-pickup.sql`. Данные сохраняются в Docker volumes.
 
-Если база создана до добавления выдачи заказов, один раз обнови список статусов в запущенном PostgreSQL. Команда для PowerShell:
+Для существующей установки останови бизнес-сервисы, примени миграции и обнови контейнеры. Команды для PowerShell:
 
 ```powershell
+docker compose stop product-service order-service pickup-service
 Get-Content -Raw deploy/02-completed-status.sql | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U orderflow -d orders_db
+Get-Content -Raw deploy/03-pickup.sql | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U orderflow -d postgres
+docker compose up --build -d
 ```
+
+Миграция `03-pickup.sql` допускает повторный запуск и сохраняет старые заказы без интервала. Их можно просматривать и отменять. Перед обновлением заверши выдачу старых подтверждённых заказов: новый API выдачи требует бронирования Pickup. Новые заказы требуют `pickup_slot_id`.
 
 | Адрес | Назначение |
 |---|---|
-| http://localhost:8080 | Swagger UI |
+| http://localhost:8080 | Swagger UI, три спецификации |
 | http://localhost:8081/health | Product Service |
 | http://localhost:8082/health | Order Service |
 | http://localhost:8083 | Kafka UI |
-| localhost:50051 | gRPC Product Service |
+| http://localhost:8084/health | Pickup Service |
+| localhost:50051 | Product gRPC |
+| localhost:50052 | Pickup gRPC |
 | localhost:5432 | PostgreSQL, пользователь и пароль orderflow |
 | localhost:6379 | Redis |
 | localhost:9092 | Kafka с хоста |
 
-Остановка без потери данных: `docker compose down`
+Остановка без потери данных: `docker compose down`. Команда `docker compose down -v` удаляет локальные базы и сообщения Kafka.
 
-Полный сброс локальных данных (удаляет базы и сообщения): `docker compose down -v`
+## Демонстрация через Swagger
 
-## 3. Демонстрация через Swagger
-
-Открой http://localhost:8080 и выбери Product Service → POST /api/products → Try it out. Выполни запрос дважды, сначала с примером «Круассан» (10 штук по 120 ₽), затем с примером «Багет» (8 штук по 90 ₽). Сохрани UUID из каждого ответа. В API цены указаны в копейках.
-
-В Order Service → POST /api/orders подставь оба UUID и оформи предзаказ для самовывоза.
+1. В Product Service создай круассан (10 штук, `price_cents: 12000`) и багет (8 штук, `price_cents: 9000`). Сохрани UUID товаров. Цены указаны в копейках.
+2. В Pickup Service создай будущий интервал POST /api/pickup/slots: `start_at`, `end_at`, `capacity: 5`. Например, `2027-01-15T10:00:00+03:00` — `2027-01-15T10:30:00+03:00`; замени дату на будущую. Время передаётся в RFC3339 с часовым поясом.
+3. В Order Service оформи заказ, подставив UUID:
 
 ```json
-{"customer_name":"Алексей","items":[{"product_id":"UUID круассана","quantity":3},{"product_id":"UUID багета","quantity":2}]}
+{"customer_name":"Алексей","pickup_slot_id":"UUID интервала","items":[{"product_id":"UUID круассана","quantity":3},{"product_id":"UUID багета","quantity":2}]}
 ```
 
-Ответ HTTP 202 содержит статус `PENDING` и `total_cents` 54000 (540 ₽). Проверь статус через GET /api/orders/{id}. После обработки события он станет `CONFIRMED`. Поле `quantity` в GET /api/products показывает доступное количество.
+HTTP 202 возвращает `PENDING` и `total_cents: 54000`. После обоих резервов GET /api/orders/{id} покажет `CONFIRMED`; останутся 7 круассанов, 6 багетов и 4 места в интервале.
 
-| Выпечка | До заказа | В резерве по заказу | Доступно после подтверждения |
-|---|---:|---:|---:|
-| Круассан | 10 | 3 | 7 |
-| Багет | 8 | 2 | 6 |
+Для отмены вызови POST /api/orders/{id}/cancel. Место освободится сразу, продукция вернётся по событию. Повторная отмена безопасна.
 
-Когда покупатель заберёт выпечку, выполни POST /api/orders/{id}/complete. Заказ получит статус `COMPLETED`. В продаже останутся 7 круассанов и 6 багетов.
+Для выдачи вызови POST /api/pickup/orders/{id}/complete в Pickup Service (8084). Ответ содержит бронирование с `COMPLETED` и `completed_at`; Order асинхронно перейдёт в `COMPLETED`. Если `order.confirmed` ещё не доставлен в Pickup, выдача возвращает 409 — повтори запрос после доставки события. Повторная выдача возвращает ту же запись, отмена выданного заказа запрещена.
 
-Если покупатель передумал до выдачи, выполни POST /api/orders/{id}/cancel для подтверждённого заказа. Статус станет `CANCELLED`. После обработки отмены в каталоге снова будут доступны 10 круассанов и 8 багетов.
+Один заказ занимает одно место независимо от количества изделий. `RESERVED` и `COMPLETED` учитываются в вместимости; `RELEASED` и `REJECTED` не занимают место. Интервалы не пересекаются, соседние интервалы разрешены. Список доступных интервалов включает только будущие со свободными местами; запрос по ID показывает и заполненные, и прошедшие. Выдачу можно зарегистрировать вне временных границ интервала.
 
-Для наглядной демонстрации задержки: `docker compose stop kafka` при работающих сервисах, затем создать заказ на доступный товар. gRPC продолжит работать, заказ сохранится PENDING, сообщение будет в outbox. После `docker compose start kafka` дождись CONFIRMED
+## Saga и межсервисное взаимодействие
 
-Swagger — отдельный контейнер, который читает две статические OpenAPI-спецификации из docs. Он отправляет REST-запросы напрямую в сервисы, а не взаимодействует с Kafka и не заменяет gRPC. При изменении API обновляй соответствующий YAML
+1. Order проверяет позиции через Product `CheckAvailability`, получая актуальные цены и остатки, и интервал через Pickup `CheckSlotAvailability`. Эти вызовы не создают резервов. Product `GetProduct` также доступен для чтения карточки.
+2. Заказ `PENDING`, позиции и `order.created` атомарно записываются в orders_db. REST возвращает 202, outbox публикует событие позже.
+3. Product и Pickup независимо получают событие в собственных consumer groups, резервируют ресурсы и сохраняют результат в своих outbox.
+4. Order сохраняет подтверждение каждого участника. Только оба успешных резерва переводят заказ в `CONFIRMED`; событие `order.confirmed` разрешает выдачу в Pickup.
+5. Любой отказ переводит `PENDING` в `REJECTED` и атомарно сохраняет `order.cancelled` для компенсации обоих резервов. Поздний успешный результат не изменит итоговый статус.
+6. Для отмены подтверждённого заказа Order вызывает Pickup `CancelReservation`. Отмена и выдача блокируют одну строку бронирования; проигравшая операция получает конфликт. Pickup сохраняет `pickup.cancelled` вместе с освобождением места: событие завершит отмену в Order даже при потере gRPC-ответа или временном сбое Order DB. Order публикует `order.cancelled` для возврата продукции.
+7. При выдаче Pickup атомарно сохраняет статус, время и `pickup.completed`. Order завершает заказ по событию.
 
-## 4. Kafka UI
-
-Открой http://localhost:8083 → cluster orderflow → Topics → order.events или product.events → Messages. Выбери чтение с начала (Earliest) и просмотри Key, Value, Partition, Offset. Key — UUID заказа, Value — JSON с event_id, event_type, order_id и дополнительными полями
-
-| Топик | Тип события | Producer | Consumer |
+| Топик | Событие | Producer | Consumer |
 |---|---|---|---|
-| order.events | order.created | Order Service | Product Service |
-| order.events | order.cancelled | Order Service | Product Service |
-| product.events | product.reserved | Product Service | Order Service |
-| product.events | product.reservation_failed | Product Service | Order Service |
+| order.events | order.created | Order | Product, Pickup |
+| order.events | order.cancelled | Order | Product, Pickup |
+| order.events | order.confirmed | Order | Pickup |
+| product.events | product.reserved | Product | Order |
+| product.events | product.reservation_failed | Product | Order |
+| pickup.events | pickup.reserved | Pickup | Order |
+| pickup.events | pickup.reservation_failed | Pickup | Order |
+| pickup.events | pickup.completed | Pickup | Order |
+| pickup.events | pickup.cancelled | Pickup | Order |
 
-Два топика вместо четырёх обеспечивают порядок событий одного направления по ключу заказа. Для учебного проекта используется одна партиция в каждом топике и одна реплика каждого сервиса. В Consumer Groups можно увидеть группы product-service и order-service, их offsets и lag. Если lag равен 0, группа обработала все доступные сообщения
+`order.confirmed`, `pickup.cancelled` и gRPC `CancelReservation` — служебное согласование отмены и выдачи. Product игнорирует `order.confirmed`.
 
-Kafka UI не является бизнес-сервисом: он подключается к брокеру для просмотра состояния и сообщений. Для штатной демонстрации не нужно вручную публиковать события
+Если ресурс уже недоступен при gRPC-проверке, REST возвращает 409 без создания заказа. Если он закончился до обработки Kafka, заказ отклоняется через Saga и успешный резерв компенсируется. Компенсация выполняется асинхронно.
 
-## 5. Жизненный цикл заказа
+В Kafka UI открой Topics → нужный топик → Messages → Earliest. Key — UUID заказа, Value — JSON с `event_id`, `event_type`, `order_id` и данными события. Consumer Groups показывают offsets и lag каждой группы.
 
-1. POST /api/orders проверяет входные данные
-2. Order Service вызывает Product Service по gRPC CheckAvailability, получает текущие цену и доступное количество из PostgreSQL
-3. Заказ, позиции и order.created записываются в одной транзакции в orders_db, клиент получает HTTP 202 PENDING, не ожидая резервирования
-4. Фоновый producer публикует событие из outbox в Kafka
-5. Product Service получает событие, блокирует строки товаров в стабильном порядке, проверяет все остатки и резервирует все позиции в одной транзакции
-6. Product Service записывает результат в свой outbox, очищает кэш изменённых товаров и публикует product.reserved либо product.reservation_failed
-7. Order Service принимает результат и меняет PENDING на CONFIRMED либо REJECTED
-8. Отмена допустима после CONFIRMED, повторная отмена возвращает CANCELLED без нового события, product-service освобождает резерв после order.cancelled
-9. При самовывозе Order Service переводит CONFIRMED в COMPLETED. Повторная выдача возвращает тот же заказ. Отмена выданного заказа и выдача отменённого возвращают HTTP 409.
+## REST API
 
-Если товара уже не хватает при gRPC-проверке, REST возвращает 409 без создания заказа. Если остаток изменился между проверкой и обработкой Kafka, заказ переходит в REJECTED — это разные сценарии
+| Сервис | Метод | URL | Назначение |
+|---|---|---|---|
+| Product | GET, POST | /api/products | Каталог, создание товара |
+| Product | GET, PUT, DELETE | /api/products/{id} | Карточка, изменение, архивирование |
+| Product | PATCH | /api/products/{id}/stock | Установка свободного остатка |
+| Order | GET, POST | /api/orders | Список, оформление |
+| Order | GET | /api/orders/{id} | Заказ и статус |
+| Order | POST | /api/orders/{id}/cancel | Отмена |
+| Pickup | POST | /api/pickup/slots | Создание интервала |
+| Pickup | GET | /api/pickup/slots | Будущие интервалы со свободными местами |
+| Pickup | GET | /api/pickup/slots/{id} | Вместимость, занято и свободно |
+| Pickup | PATCH | /api/pickup/slots/{id}/capacity | Вместимость, не ниже занятого количества |
+| Pickup | POST | /api/pickup/orders/{id}/complete | Фактическая выдача |
 
-## 6. REST API
+Прежний POST /api/orders/{id}/complete заменён операцией Pickup. Архивирование сохраняет товары для освобождения существующих резервов. PUT товара не меняет остаток; PATCH stock меняет только свободное количество.
 
-| Метод | URL | Назначение |
-|---|---|---|
-| GET | /api/products | Активные товары |
-| GET | /api/products/{id} | Карточка товара |
-| POST | /api/products | Создание |
-| PUT | /api/products/{id} | Изменение цены, названия, описания |
-| PATCH | /api/products/{id}/stock | Установка доступного остатка |
-| DELETE | /api/products/{id} | Архивирование товара |
-| GET | /api/orders | Заказы с позициями |
-| GET | /api/orders/{id} | Заказ и статус |
-| POST | /api/orders | Оформление заказа |
-| POST | /api/orders/{id}/cancel | Отмена |
-| POST | /api/orders/{id}/complete | Выдача при самовывозе |
-
-Архивирование скрывает товар из каталога, но сохраняет его для освобождения уже существующих резервов. PATCH stock изменяет свободный остаток, а не сумму свободных и зарезервированных товаров. PUT не изменяет остаток
-
-## 7. Структура кода
+## Структура кода
 
 ```text
-cmd/product-service/main.go  — сборка зависимостей, HTTP и gRPC серверы, Kafka
-cmd/order-service/main.go    — сборка зависимостей, HTTP, gRPC клиент, Kafka
-internal/domain/             — модели, константы, общая валидация
-internal/product/            — бизнес-логика товаров, интерфейсы зависимостей
-internal/order/              — бизнес-логика заказов, расчёт суммы
-internal/postgres/           — SQL-репозитории, транзакции, outbox
-internal/cache/              — Redis
-internal/broker/             — producer, consumer, публикация outbox
-internal/transport/          — HTTP-обработчики, gRPC адаптеры
-internal/config/             — таймауты и переменные окружения
-proto/product/               — protobuf контракт
-deploy/                     — SQL и smoke test
-docs/                       — OpenAPI спецификации
-.github/workflows/          — GitHub Actions
+cmd/product-service/       — запуск каталога, HTTP, gRPC, Kafka
+cmd/order-service/         — запуск заказов, gRPC-клиенты, Kafka
+cmd/pickup-service/        — запуск самовывоза, HTTP, gRPC, Kafka
+internal/domain/          — модели, события, константы, валидация
+internal/product/         — бизнес-логика продукции
+internal/order/           — оформление и переходы Saga
+internal/pickup/          — бизнес-логика самовывоза
+internal/postgres/        — SQL-репозитории, транзакции, outbox
+internal/cache/           — Redis
+internal/broker/          — producer, consumer, публикация outbox
+internal/transport/       — HTTP и gRPC адаптеры
+internal/config/          — таймауты и переменные окружения
+proto/product/, proto/pickup/ — protobuf-контракты
+deploy/                   — SQL-миграции и smoke test
+docs/                     — OpenAPI спецификации
+.github/workflows/        — CI
 ```
 
-## 8. Надёжность и ограничения
+## Надёжность и ограничения
 
-- Transactional Outbox — изменение БД и запись события атомарны, Kafka-публикация выполняется позже, сообщение отмечается опубликованным только после подтверждения брокера
-- At-least-once — возможны дубли, таблица reservations с уникальным order_id и проверка статуса заказа предотвращают повторное списание, освобождение и перезапись финального статуса
-- Consumer подтверждает offset после успешной обработки, при временной ошибке повторяет сообщение, некорректные сообщения логируются и пропускаются
-- Kafka Hash по order_id сохраняет порядок в рамках одного топика, один worker outbox на сервис; горизонтальное масштабирование outbox потребовало бы отдельного механизма захвата записей
-- Критичные операции используют PostgreSQL, кэш не является источником истины; Redis может временно отдавать устаревшую карточку при сбое инвалидации или конкурентных запросах, TTL ограничивает срок хранения
-- Локальная учебная конфигурация без TLS, авторизации, пагинации, DLQ и продвинутых миграций, без внешнего доступа по умолчанию
-- Отмена немедленно меняет статус заказа, складской остаток восстанавливается позже; промежуточный статус отмены не вводится
-- Публикация повторного события и повторный HTTP POST создания заказа — разные операции, отдельный HTTP Idempotency-Key не реализован
+- Transactional outbox атомарно сохраняет бизнес-изменение и событие. Сообщение отмечается отправленным только после подтверждения Kafka.
+- Доставка at-least-once: уникальный `order_id` и переходы статусов предотвращают повторное резервирование, освобождение и выдачу.
+- Вместимость защищена блокировкой строки интервала. Подсчёт занятых мест выполняется отдельным запросом после получения блокировки, со свежим snapshot PostgreSQL.
+- Время хранится в `timestamptz`. `slot_id` допускает NULL только для неуспешных резервов и записей отмены, поступившей до создания бронирования; активное бронирование всегда ссылается на интервал.
+- Kafka Hash по `order_id` сохраняет порядок внутри топика. Между топиками порядок не гарантирован; Order сериализует результаты блокировкой своей строки заказа.
+- Учебная конфигурация: одна партиция и один экземпляр каждого сервиса, один publisher outbox на сервис. Масштабирование publisher требует отдельного механизма захвата записей.
+- Отмена требует доступности Pickup. При потере ответа `pickup.cancelled` доводит её до конца; продукция возвращается асинхронно. Повтор запроса безопасен.
+- Redis может временно отдавать устаревшие карточки; критические проверки используют PostgreSQL.
+- Нет TLS, авторизации, пагинации, DLQ, HTTP Idempotency-Key и автоматического запуска миграций на существующем томе. Порты Compose доступны только локально.
 
-## 9. Тестирование и локальная разработка
+## Проверки и разработка
 
-В Docker сборке автоматически создаются Go-файлы из proto. При локальной разработке установи Go 1.23+, protoc и два плагина (в Windows можно использовать Git Bash или выполнять команды вручную):
+В Docker protobuf генерируется автоматически. Для локальной разработки нужны Go 1.23+, protoc и плагины:
 
 ```bash
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.5
 go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
 # Добавить $(go env GOPATH)/bin в PATH
-protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/product/product.proto
+make proto
 go mod tidy
+go vet ./...
 go test ./...
 go test -race ./...
-go test -coverprofile=coverage.out ./cmd/... ./internal/...
-go tool cover -func=coverage.out
-go tool cover -html=coverage.out -o coverage.html
+make coverage
 ```
 
-Сгенерированные protobuf-файлы исключены из метрики покрытия рукописного кода, но компилируются и тестируются через gRPC. GitHub Actions проверяет порог 50% для бизнес-логики и всех рукописных пакетов отдельно, а также собирает Docker-образы и запускает интеграционный smoke test. go.sum создаётся при первом go mod tidy, после чего его следует добавить в Git
+`go.sum` фиксирует контрольные суммы зависимостей. Сгенерированные protobuf-файлы не хранятся в Git и исключены из покрытия рукописного кода.
 
-Проверка бизнес-логики без Docker и сторонних модулей:
+Для тестов на реальном PostgreSQL задай URL отдельной тестовой базы. Каждый тест создаёт и удаляет собственную схему:
 
-```bash
-go test -coverprofile=core.out ./internal/domain ./internal/product ./internal/order
-go tool cover -func=core.out
+```powershell
+$env:TEST_POSTGRES_URL = 'postgres://orderflow:orderflow@localhost:55439/postgres?sslmode=disable'
+go test ./internal/postgres
 ```
 
-Автотесты включают валидацию, расчёт суммы, статусы заказа, кэш, REST, gRPC через bufconn, SQL-транзакции через sqlmock, Redis через miniredis, публикацию outbox и декодирование событий. Тесты SQL-моков не заменяют реальную проверку БД
+Без переменной SQL-интеграционные тесты пропускаются. Они проверяют конкурентное бронирование, оба направления компенсации Saga, повторные события, откат при ошибке outbox и гонку отмены с выдачей. Unit-тесты покрывают бизнес-логику, REST, gRPC через bufconn, sqlmock, Redis через miniredis и публикацию outbox.
 
-После запуска Compose можно выполнить интеграционный сценарий (Python 3, без сторонних библиотек):
+После запуска Compose:
 
 ```bash
 python deploy/smoke.py
 ```
 
-Smoke test оформляет два предзаказа на круассаны и багеты. Первый отменяется с возвратом остатков, второй выдаётся покупателю. Тест проверяет сумму, доступное количество обеих позиций, повторную выдачу и отказ при попытке отменить выданный заказ.
+Smoke test создаёт интервал на один заказ, оформляет и отменяет первый заказ с возвратом продукции и места, затем оформляет второй и регистрирует выдачу в Pickup. Проверяются сумма, остатки, отсутствие мест, повторные операции, запрет отмены после выдачи и асинхронный `COMPLETED`.
 
-Фактическая проверка при подготовке архива: три пакета бизнес-логики — 98,5% покрытия операторов после проверки валидации UUID; полный набор, реальная сборка Docker и smoke test требуют окружения с доступом к зависимостям и Docker
-
-## 10. GitHub
-
-Создай пустой репозиторий OrderFlow на GitHub, распакуй проект, выполни в каталоге проекта:
-
-```bash
-git init
-git add .
-git commit -m "Initial OrderFlow implementation"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/OrderFlow.git
-git push -u origin main
-```
-
-После первого локального go mod tidy добавь go.sum и изменения go.mod в репозиторий. Workflow CI запустится при push и pull request. Репозиторий не создаётся автоматически из архива
+GitHub Actions запускает vet, race-тесты, PostgreSQL-интеграционные тесты, проверку покрытия не ниже 50%, сборку трёх Docker-образов и smoke test.

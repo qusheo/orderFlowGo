@@ -5,17 +5,16 @@ import (
 	"database/sql"
 
 	"orderflow/internal/domain"
-	"orderflow/internal/order"
 )
 
 type Orders struct{ DB *sql.DB }
 
-const orderColumns = `id,customer_name,status,total_cents,reason,created_at,updated_at`
+const orderColumns = `id,customer_name,status,total_cents,reason,created_at,updated_at,COALESCE(pickup_slot_id::text,'')`
 
 // scanOrder считывает основные поля заказа
 func scanOrder(row scanner) (domain.Order, error) {
 	var o domain.Order
-	err := row.Scan(&o.ID, &o.CustomerName, &o.Status, &o.TotalCents, &o.Reason, &o.CreatedAt, &o.UpdatedAt)
+	err := row.Scan(&o.ID, &o.CustomerName, &o.Status, &o.TotalCents, &o.Reason, &o.CreatedAt, &o.UpdatedAt, &o.PickupSlotID)
 	return o, mapError(err)
 }
 
@@ -44,7 +43,7 @@ func (r Orders) Create(ctx context.Context, o domain.Order, e domain.Event) (dom
 		return domain.Order{}, err
 	}
 	defer tx.Rollback()
-	saved, err := scanOrder(tx.QueryRowContext(ctx, `INSERT INTO orders(id,customer_name,status,total_cents) VALUES ($1,$2,$3,$4) RETURNING `+orderColumns, o.ID, o.CustomerName, o.Status, o.TotalCents))
+	saved, err := scanOrder(tx.QueryRowContext(ctx, `INSERT INTO orders(id,customer_name,status,total_cents,pickup_slot_id) VALUES ($1,$2,$3,$4,$5) RETURNING `+orderColumns, o.ID, o.CustomerName, o.Status, o.TotalCents, o.PickupSlotID))
 	if err != nil {
 		return saved, err
 	}
@@ -100,14 +99,6 @@ func (r Orders) List(ctx context.Context) ([]domain.Order, error) {
 
 // Cancel меняет статус только подтверждённого заказа и сохраняет событие отмены
 func (r Orders) Cancel(ctx context.Context, id string, e domain.Event) (domain.Order, error) {
-	return r.finishConfirmed(ctx, id, domain.Cancelled, &e)
-}
-
-func (r Orders) Complete(ctx context.Context, id string) (domain.Order, error) {
-	return r.finishConfirmed(ctx, id, domain.Completed, nil)
-}
-
-func (r Orders) finishConfirmed(ctx context.Context, id, status string, event *domain.Event) (domain.Order, error) {
 	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.Order{}, err
@@ -117,18 +108,16 @@ func (r Orders) finishConfirmed(ctx context.Context, id, status string, event *d
 	if err != nil {
 		return o, err
 	}
-	if o.Status != domain.Confirmed && o.Status != status {
+	if o.Status != domain.Confirmed && o.Status != domain.Cancelled {
 		return o, domain.ErrConflict
 	}
 	if o.Status == domain.Confirmed {
-		o, err = scanOrder(tx.QueryRowContext(ctx, `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1 RETURNING `+orderColumns, id, status))
+		o, err = scanOrder(tx.QueryRowContext(ctx, `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1 RETURNING `+orderColumns, id, domain.Cancelled))
 		if err != nil {
 			return o, err
 		}
-		if event != nil {
-			if err = enqueue(ctx, tx, *event); err != nil {
-				return o, err
-			}
+		if err = enqueue(ctx, tx, e); err != nil {
+			return o, err
 		}
 	}
 	o.Items, err = loadItems(ctx, tx, id)
@@ -136,14 +125,4 @@ func (r Orders) finishConfirmed(ctx context.Context, id, status string, event *d
 		return o, err
 	}
 	return o, tx.Commit()
-}
-
-// ApplyResult меняет только ожидающий заказ, не перезаписывая финальный статус при дублях
-func (r Orders) ApplyResult(ctx context.Context, e domain.Event) error {
-	status, err := order.ResultStatus(e.Type)
-	if err != nil {
-		return err
-	}
-	_, err = r.DB.ExecContext(ctx, `UPDATE orders SET status=$2,reason=$3,updated_at=now() WHERE id=$1 AND status=$4`, e.OrderID, status, e.Reason, domain.Pending)
-	return err
 }

@@ -30,7 +30,7 @@ func productRows(id string, quantity int) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"id", "name", "description", "price_cents", "quantity", "created_at", "updated_at"}).AddRow(id, "Book", "", 100, quantity, time.Now(), time.Now())
 }
 func orderRows(id, status string) *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"id", "customer_name", "status", "total_cents", "reason", "created_at", "updated_at"}).AddRow(id, "Alice", status, 200, "", time.Now(), time.Now())
+	return sqlmock.NewRows([]string{"id", "customer_name", "status", "total_cents", "reason", "created_at", "updated_at", "pickup_slot_id"}).AddRow(id, "Alice", status, 200, "", time.Now(), time.Now(), "")
 }
 func orderItemRows(id string) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"product_id", "quantity", "price_cents"}).AddRow(id, 2, 100)
@@ -182,7 +182,11 @@ func TestOrders(t *testing.T) {
 	if got, err := r.List(ctx); err != nil || len(got) != 1 {
 		t.Fatal(got, err)
 	}
-	execOK(m, "UPDATE orders SET status=").WithArgs(id, domain.Confirmed, "", domain.Pending)
+	m.ExpectBegin()
+	m.ExpectQuery("SELECT status,reason,product_reserved,pickup_reserved").WithArgs(id).WillReturnRows(sqlmock.NewRows([]string{"status", "reason", "product_reserved", "pickup_reserved", "requires_pickup"}).AddRow(domain.Pending, "", false, false, false))
+	execOK(m, "UPDATE orders SET status=").WithArgs(id, domain.Confirmed, "", true, false)
+	expectOutbox(m)
+	m.ExpectCommit()
 	if err := r.ApplyResult(ctx, domain.NewEvent(domain.ProductReserved, id, nil, "")); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +214,7 @@ func TestOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestCompleteRequiresReservation(t *testing.T) {
+func TestCancelRequiresReservation(t *testing.T) {
 	for _, status := range []string{domain.Pending, domain.Rejected} {
 		t.Run(status, func(t *testing.T) {
 			db, m := mockDB(t)
@@ -218,7 +222,7 @@ func TestCompleteRequiresReservation(t *testing.T) {
 			m.ExpectBegin()
 			m.ExpectQuery("SELECT .* FROM orders WHERE id=.* FOR UPDATE").WithArgs(id).WillReturnRows(orderRows(id, status))
 			m.ExpectRollback()
-			if _, err := (Orders{DB: db}).Complete(context.Background(), id); !errors.Is(err, domain.ErrConflict) {
+			if _, err := (Orders{DB: db}).Cancel(context.Background(), id, domain.NewEvent(domain.OrderCancelled, id, nil, "")); !errors.Is(err, domain.ErrConflict) {
 				t.Fatal(err)
 			}
 		})

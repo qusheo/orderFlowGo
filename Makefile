@@ -1,6 +1,6 @@
 .PHONY: proto test coverage up down
 proto:
-	protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/product/product.proto
+	protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/product/product.proto proto/pickup/pickup.proto
 
 test: proto
 	go test -mod=mod ./...

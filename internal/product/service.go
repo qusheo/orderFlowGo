@@ -137,6 +137,8 @@ func (s *Service) HandleEvent(ctx context.Context, e domain.Event) error {
 		ids, err = s.repo.Reserve(ctx, e)
 	case domain.OrderCancelled:
 		ids, err = s.repo.Release(ctx, e)
+	case domain.OrderConfirmed:
+		return nil
 	default:
 		return domain.ErrInvalid
 	}

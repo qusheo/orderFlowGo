@@ -7,7 +7,6 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
@@ -63,12 +62,6 @@ func main() {
 	log.Print("product-service started")
 	<-ctx.Done()
 	transport.ShutdownHTTP(httpServer)
-	done := make(chan struct{})
-	go func() { grpcServer.GracefulStop(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(config.ShutdownTimeout):
-		grpcServer.Stop()
-	}
+	transport.ShutdownGRPC(grpcServer)
 	workers.Wait()
 }

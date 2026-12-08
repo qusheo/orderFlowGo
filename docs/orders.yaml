@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: OrderFlow — Order Service
-  version: 1.0.0
+  version: 2.0.0
   description: Локальный учебный API, без авторизации
 servers:
 - url: http://localhost:8082
@@ -39,7 +39,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Недостаточно товара или недопустимый статус
+          description: Недостаточно товара, нет мест в интервале или недопустимый статус
           content:
             application/json:
               schema:
@@ -51,7 +51,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '503':
-          description: Сервис товаров недоступен
+          description: Product Service или Pickup Service недоступен
           content:
             application/json:
               schema:
@@ -64,6 +64,7 @@ paths:
               $ref: '#/components/schemas/CreateOrder'
             example:
               customer_name: Алексей
+              pickup_slot_id: 00000000-0000-4000-8000-000000000003
               items:
               - product_id: 00000000-0000-4000-8000-000000000001
                 quantity: 3
@@ -106,7 +107,8 @@ paths:
   /api/orders/{id}/cancel:
     post:
       summary: Отменить подтверждённый заказ
-      responses: &finishOrderResponses
+      description: Согласует отмену с Pickup Service. После выдачи отмена запрещена; повторная отмена безопасна.
+      responses:
         '200':
           description: Успешно
           content:
@@ -136,19 +138,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      parameters: &orderIdParameters
+        '503':
+          description: Pickup Service недоступен; повторите отмену позже
+      parameters:
       - name: id
         in: path
         required: true
         schema:
           type: string
           format: uuid
-  /api/orders/{id}/complete:
-    post:
-      summary: Выдать подтверждённый заказ покупателю
-      description: Переводит заказ из CONFIRMED в COMPLETED. Повторная выдача возвращает тот же заказ.
-      parameters: *orderIdParameters
-      responses: *finishOrderResponses
   /health:
     get:
       summary: Проверить HTTP-сервер
@@ -173,6 +171,10 @@ components:
         customer_name: &id005
           type: string
           maxLength: 200
+        pickup_slot_id:
+          type: string
+          format: uuid
+          description: Выбранный интервал; отсутствует у заказов, созданных до миграции
         status:
           type: string
           enum:
@@ -220,6 +222,7 @@ components:
       type: object
       properties:
         customer_name: *id005
+        pickup_slot_id: *id003
         items:
           type: array
           minItems: 1
@@ -228,6 +231,7 @@ components:
             $ref: '#/components/schemas/Item'
       required:
       - customer_name
+      - pickup_slot_id
       - items
     Error:
       type: object

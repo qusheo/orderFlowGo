@@ -9,6 +9,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./deploy/03-pickup.sql:/docker-entrypoint-initdb.d/03-pickup.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U orderflow -d orders_db && psql -U orderflow -d orders_db -tAc 'SELECT 1 FROM outbox LIMIT 1' >/dev/null"]
       interval: 3s
@@ -56,6 +57,21 @@ services:
       - |
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic order.events --partitions 1 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic product.events --partitions 1 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic pickup.events --partitions 1 --replication-factor 1
+  pickup-service:
+    build:
+      context: .
+      args: {SERVICE: pickup-service}
+    environment:
+      DATABASE_URL: postgres://orderflow:orderflow@postgres:5432/pickup_db?sslmode=disable
+      KAFKA_ADDR: kafka:29092
+      HTTP_ADDR: ':8084'
+      GRPC_ADDR: ':50052'
+    ports: ["127.0.0.1:8084:8084", "127.0.0.1:50052:50052"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    restart: on-failure
   product-service:
     build:
       context: .
@@ -80,18 +96,20 @@ services:
       DATABASE_URL: postgres://orderflow:orderflow@postgres:5432/orders_db?sslmode=disable
       KAFKA_ADDR: kafka:29092
       PRODUCT_GRPC_ADDR: product-service:50051
+      PICKUP_GRPC_ADDR: pickup-service:50052
       HTTP_ADDR: ':8082'
     ports: ["127.0.0.1:8082:8082"]
     depends_on:
       postgres: {condition: service_healthy}
       kafka-init: {condition: service_completed_successfully}
       product-service: {condition: service_started}
+      pickup-service: {condition: service_started}
     restart: on-failure
   swagger-ui:
     image: swaggerapi/swagger-ui:v5.18.2
     ports: ["127.0.0.1:8080:8080"]
     environment:
-      URLS: '[{"url":"/specs/products.yaml","name":"Product Service"},{"url":"/specs/orders.yaml","name":"Order Service"}]'
+      URLS: '[{"url":"/specs/products.yaml","name":"Product Service"},{"url":"/specs/orders.yaml","name":"Order Service"},{"url":"/specs/pickups.yaml","name":"Pickup Service"}]'
     volumes: ["./docs:/usr/share/nginx/html/specs:ro"]
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2

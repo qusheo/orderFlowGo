@@ -3,9 +3,11 @@ import json
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 PRODUCTS = "http://localhost:8081/api/products"
 ORDERS = "http://localhost:8082/api/orders"
+PICKUPS = "http://localhost:8084/api/pickup"
 TIMEOUT = 45
 
 
@@ -50,9 +52,10 @@ def wait_for_stock(expected):
         wait_for(lambda: request("GET", url)["quantity"], quantity)
 
 
-def reserve_order(croissant, baguette):
+def reserve_order(croissant, baguette, slot_id):
     order = request("POST", ORDERS, {
         "customer_name": "Алексей",
+        "pickup_slot_id": slot_id,
         "items": [
             {"product_id": croissant, "quantity": 3},
             {"product_id": baguette, "quantity": 2},
@@ -65,28 +68,76 @@ def reserve_order(croissant, baguette):
     return order_url
 
 
+def create_slot():
+    # Следующий интервал после всех будущих доступных интервалов для повторного запуска.
+    start = datetime.now(timezone.utc) + timedelta(days=1)
+    for slot in request("GET", PICKUPS + "/slots"):
+        start = max(start, datetime.fromisoformat(slot["end_at"].replace("Z", "+00:00")))
+    # Заполненные интервалы отсутствуют в списке: при пересечении сдвигаемся на 30 минут.
+    for _ in range(100):
+        try:
+            return request("POST", PICKUPS + "/slots", {
+                "start_at": start.isoformat(),
+                "end_at": (start + timedelta(minutes=30)).isoformat(),
+                "capacity": 1,
+            }, 201)["id"]
+        except AssertionError as error:
+            if error.args[0][2] != 409:
+                raise
+            start += timedelta(minutes=30)
+    raise AssertionError("Cannot find a free interval for smoke test")
+
+
+def wait_for_slot(slot_id, available):
+    wait_for(lambda: request("GET", f"{PICKUPS}/slots/{slot_id}")["available"], available)
+
+
+def complete_order(order_url):
+    complete_url = f"{PICKUPS}/orders/{order_url.rsplit('/', 1)[1]}/complete"
+    # CONFIRMED в Order DB может появиться раньше доставки order.confirmed в Pickup.
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        try:
+            completed = request("POST", complete_url)
+            break
+        except AssertionError as error:
+            if error.args[0][2] != 409 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+    assert completed["status"] == "COMPLETED" and completed["completed_at"], completed
+    assert request("POST", complete_url) == completed
+    wait_for(lambda: request("GET", order_url)["status"], "COMPLETED")
+
+
 def main():
     croissant = create_product("Круассан", 12000, 10)
     baguette = create_product("Багет", 9000, 8)
     initial_stock = {croissant: 10, baguette: 8}
+    slot_id = create_slot()
     wait_for_stock(initial_stock)
 
-    order_url = reserve_order(croissant, baguette)
+    order_url = reserve_order(croissant, baguette, slot_id)
+    wait_for_slot(slot_id, 0)
+    assert all(slot["id"] != slot_id for slot in request("GET", PICKUPS + "/slots"))
     request("POST", ORDERS, {
-        "customer_name": "Ирина", "items": [{"product_id": baguette, "quantity": 7}],
+        "customer_name": "Ирина", "pickup_slot_id": slot_id,
+        "items": [{"product_id": baguette, "quantity": 7}],
+    }, 409)
+    request("POST", ORDERS, {
+        "customer_name": "Ирина", "pickup_slot_id": slot_id,
+        "items": [{"product_id": baguette, "quantity": 1}],
     }, 409)
     assert request("POST", order_url + "/cancel")["status"] == "CANCELLED"
     wait_for_stock(initial_stock)
+    wait_for_slot(slot_id, 1)
     assert request("POST", order_url + "/cancel")["status"] == "CANCELLED"
     wait_for_stock(initial_stock)
 
-    request("POST", order_url + "/complete", expected=409)
-    pickup_url = reserve_order(croissant, baguette)
-    completed = request("POST", pickup_url + "/complete")
-    assert completed["status"] == "COMPLETED", completed
-    assert request("POST", pickup_url + "/complete") == completed
+    request("POST", f"{PICKUPS}/orders/{order_url.rsplit('/', 1)[1]}/complete", expected=409)
+    pickup_url = reserve_order(croissant, baguette, slot_id)
+    complete_order(pickup_url)
     request("POST", pickup_url + "/cancel", expected=409)
-    assert request("GET", pickup_url) == completed
+    wait_for_slot(slot_id, 0)
     wait_for_stock({croissant: 7, baguette: 6})
 
     for product_id in initial_stock:

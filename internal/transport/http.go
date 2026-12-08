@@ -28,10 +28,12 @@ func errorStatus(err error) (int, string) {
 		return http.StatusBadRequest, "invalid input"
 	case errors.Is(err, domain.ErrNotFound):
 		return http.StatusNotFound, "not found"
-	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrUnavailable):
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrSlotUnavailable):
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, domain.ErrUpstream):
 		return http.StatusServiceUnavailable, "product service unavailable"
+	case errors.Is(err, domain.ErrPickupUpstream):
+		return http.StatusServiceUnavailable, "pickup service unavailable"
 	default:
 		log.Printf("request: %v", err)
 		return http.StatusInternalServerError, "internal error"
@@ -166,10 +168,6 @@ func OrderRoutes(s *order.Service) http.Handler {
 	})
 	mux.HandleFunc("POST /api/orders/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		data, err := s.Cancel(r.Context(), r.PathValue("id"))
-		respond(w, http.StatusOK, data, err)
-	})
-	mux.HandleFunc("POST /api/orders/{id}/complete", func(w http.ResponseWriter, r *http.Request) {
-		data, err := s.Complete(r.Context(), r.PathValue("id"))
 		respond(w, http.StatusOK, data, err)
 	})
 	return cors(mux)
