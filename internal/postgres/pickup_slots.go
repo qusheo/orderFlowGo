@@ -11,6 +11,8 @@ import (
 
 type Pickups struct{ DB *sql.DB }
 
+const exclusionViolationCode = "23P01"
+
 const slotColumns = `s.id,s.start_at,s.end_at,s.capacity,
 	(SELECT count(*) FROM pickup_reservations r WHERE r.slot_id=s.id AND r.status IN ('RESERVED','COMPLETED'))`
 
@@ -24,7 +26,7 @@ func scanSlot(row scanner) (domain.PickupSlot, error) {
 func (r Pickups) Create(ctx context.Context, s domain.PickupSlot) (domain.PickupSlot, error) {
 	_, err := r.DB.ExecContext(ctx, `INSERT INTO pickup_slots(id,start_at,end_at,capacity) VALUES ($1,$2,$3,$4)`, s.ID, s.StartAt, s.EndAt, s.Capacity)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
+	if errors.As(err, &pgErr) && pgErr.Code == exclusionViolationCode {
 		return s, domain.ErrConflict
 	}
 	s.Available = s.Capacity

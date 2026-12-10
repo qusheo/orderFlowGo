@@ -4,3 +4,4 @@ coverage*.html
 /bin/
 /proto/product/*.pb.go
 /proto/pickup/*.pb.go
+/docs/*.md
